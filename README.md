@@ -11,13 +11,13 @@
 ## 特性亮点
 
 - **双端更新自动追踪**：
-  - 每天定时巡检两次（北京时间 **01:07** 与 **09:07**，兼容 GitHub Actions 调度延迟并稳定覆盖早 9 点时段），自动检查 Google Chrome 官方最新稳定版与 Chrome++ 最新插件。
+  - 每天定时巡检三次（每 8 小时一班：北京时间 **01:07**、**09:07**、**17:07**，避开整点高峰并兼容 GitHub Actions 队列延迟/偶发掉班），自动检查 Google Chrome 官方最新稳定版与 Chrome++ 最新插件。
   - 只要 **Chrome 浏览器** 或 **Chrome++ 插件** 任一更新，即刻触发云端全自动构建并原子发布全新 Release。
 - **纯净便携化隔离**：
   - 用户个人配置（Profile）与缓存默认保存在解压目录同级的 `Data` 与 `Cache` 文件夹。
   - 便携目录可任意复制或放置在移动硬盘、U盘中使用，更换设备数据不丢失。
-- **已默认阻止企业版策略**：
-  - 插件配置中已默认开启 `ignore_policies=1`，彻底阻断从注册表强制读取企业管控策略。
+- **企业策略拦截 & 消除虚假升级提示**：
+  - 插件配置已默认开启 `ignore_policies=1`（阻断注册表企业策略）与 `suppress_false_upgrade_notification=1`（消除便携版因无更新器产生的虚假“重启以更新”提示）。
 - **全方位闭环自测**：
   - 构建阶段自动执行下载哈希/大小校验、PE 首位导入表注入对比、Windows 原生 API 验读带 BOM 的 `chrome++.ini`、含特殊字符路径下的 `开始.bat` 实测，以及 Headless 运行时便携目录生成验证。
 - **精简纯净 & 一键快捷方式**：
@@ -45,7 +45,7 @@ Chrome_Portable/
 │   ├── chrome.exe          <-- 已注入 version.dll 的主执行文件
 │   ├── version.dll         <-- Chrome++ 增强核心 DLL
 │   ├── chrome++.ini        <-- 便携版及插件配置文件（UTF-16LE with BOM，已开启 ignore_policies=1）
-│   └── 158.0.8127.37/     <-- Chrome 核心资源与动态库
+│   └── 159.0.8154.113/    <-- Chrome 核心资源与动态库
 ├── Data/                   <-- 自动生成的便携用户数据目录（书签、扩展、配置）
 ├── Cache/                  <-- 自动生成的便携网页缓存目录
 ├── 开始.bat                <-- 一键生成当前目录 Chrome.lnk 快捷方式
@@ -66,7 +66,7 @@ python scripts/check_update.py
 python scripts/build_portable.py
 
 # 3. 原子发布到 GitHub Releases（需本地或环境变量配置 GitHub 凭据）
-python scripts/release_helper.py --chrome-version "158.0.8127.37" --plus-version "1.20.1" --archive-path "build/assets/ChromePortable_158.0.8127.37_1.20.1_x64.7z"
+python scripts/release_helper.py --chrome-version "159.0.8154.113" --plus-version "1.20.2" --archive-path "build/assets/ChromePortable_159.0.8154.113_1.20.2_x64.7z"
 ```
 
 ---

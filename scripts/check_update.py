@@ -73,10 +73,12 @@ def github_request(url, token=None):
 
 
 def get_latest_chrome_from_omaha():
+    # Chrome 161 起停止向 Windows 10 1809 (Build 17763) 以下系统返回更新，
+    # version="10.0" 会被解析为 10.0.0.0 并返回 status="noupdate"，需使用受支持的 Windows 构建号。
     body = """<?xml version="1.0" encoding="UTF-8"?>
 <request protocol="3.0" updater="Omaha" updaterversion="1.3.36.372" shell_version="1.3.36.352" ismachine="0" sessionid="{11111111-1111-1111-1111-111111111111}" installsource="taggedmi" requestid="{11111111-1111-1111-1111-111111111111}" dedup="cr" domainjoined="0">
   <hw physmemory="16" sse="1" sse2="1" sse3="1" ssse3="1" sse41="1" sse42="1" avx="1"/>
-  <os platform="win" version="10.0" sp="" arch="x64"/>
+  <os platform="win" version="10.0.26100.1742" sp="" arch="x64"/>
   <app appid="{8A69D345-D564-463C-AFF1-A69D9E530F96}" version="" nextversion="" lang="en" brand="" installage="-1" installdate="-1" iid="{11111111-1111-1111-1111-111111111111}">
     <updatecheck/>
     <data name="install" index="empty"/>

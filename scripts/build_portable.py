@@ -40,6 +40,12 @@ FORBIDDEN_FILES = {
     "updater.exe",
     "googleupdatebroker.exe",
     "googleupdatehelper.msi",
+    "chrome_installer.exe",
+}
+
+# 仅收纳产品专属独立更新器目录名，不收纳 updates/updater 等泛名，防止误删运行期资源
+FORBIDDEN_DIRS = {
+    "googleupdate",
 }
 
 
@@ -183,9 +189,10 @@ def parse_ini_overrides(file_path):
     return overrides
 
 
-def merge_chrome_ini(base_text, overrides_dict):
-    """合并配置到基线 INI 文本中（键名大小写不敏感），保持注释与格式，修改或添加对应键。"""
-    # 建立小写键名到 (原始覆盖键名, 值) 的映射，兼容 Windows INI 大小写不敏感规范
+def merge_chrome_ini(base_text, overrides_dict, strict=True):
+    """合并配置到基线 INI 文本中（键名大小写不敏感），保持注释与格式。
+    strict=True 时若 override.ini 中包含基线不存在的键将直接报错，防止上游改名或拼写错误导致配置静默失效。
+    """
     norm_overrides = {
         sec.lower(): {k.lower(): (k, v) for k, v in kv.items()}
         for sec, kv in overrides_dict.items()
@@ -198,7 +205,7 @@ def merge_chrome_ini(base_text, overrides_dict):
     for line in lines:
         stripped = line.strip()
         if stripped.startswith("[") and stripped.endswith("]"):
-            if current_section in norm_overrides:
+            if not strict and current_section in norm_overrides:
                 for k_low, (orig_k, v) in norm_overrides[current_section].items():
                     if k_low not in applied_keys[current_section]:
                         new_lines.append(f"{orig_k}={v}")
@@ -215,25 +222,33 @@ def merge_chrome_ini(base_text, overrides_dict):
                 if k_low not in applied_keys[current_section]:
                     new_lines.append(f"{orig_k}={v}")
                     applied_keys[current_section].add(k_low)
-                # 若基线中已存在重复的同键，后续重复行也直接去重跳过
                 continue
 
         new_lines.append(line)
 
-    if current_section in norm_overrides:
+    if not strict and current_section in norm_overrides:
         for k_low, (orig_k, v) in norm_overrides[current_section].items():
             if k_low not in applied_keys[current_section]:
                 new_lines.append(f"{orig_k}={v}")
                 applied_keys[current_section].add(k_low)
 
-    # 追加基线中不存在的新 section
+    missing = []
     for sec, kv in norm_overrides.items():
         remaining = [(orig_k, v) for k_low, (orig_k, v) in kv.items() if k_low not in applied_keys[sec]]
         if remaining:
-            new_lines.append("")
-            new_lines.append(f"[{sec}]")
-            for orig_k, v in remaining:
-                new_lines.append(f"{orig_k}={v}")
+            if strict:
+                missing.extend(f"[{sec}] {orig_k}" for orig_k, _ in remaining)
+            else:
+                new_lines.append("")
+                new_lines.append(f"[{sec}]")
+                for orig_k, v in remaining:
+                    new_lines.append(f"{orig_k}={v}")
+
+    if missing:
+        raise RuntimeError(
+            "chrome++.override.ini 中存在上游基线未定义的配置项（可能已更名或拼写错误）: "
+            + ", ".join(missing)
+        )
 
     return "\r\n".join(new_lines) + "\r\n"
 
@@ -340,6 +355,42 @@ def terminate_processes_for_exe(exe_path):
         pass
 
 
+def strip_forbidden_updaters(root_dir):
+    """物理移除上游独立更新器文件与专属目录（先删目录再删文件）。"""
+    root = Path(root_dir)
+    removed = []
+    # 收集待删目录（由浅到深，避免重复处理子树）
+    dirs_to_remove = sorted(
+        [p for p in root.rglob("*") if p.is_dir() and p.name.lower() in FORBIDDEN_DIRS],
+        key=lambda p: len(p.parts),
+    )
+    for d in dirs_to_remove:
+        if d.exists():
+            shutil.rmtree(d)
+            removed.append(f"{d.relative_to(root)}/")
+
+    for f in list(root.rglob("*")):
+        if f.is_file() and f.name.lower() in FORBIDDEN_FILES:
+            f.unlink()
+            removed.append(str(f.relative_to(root)))
+
+    return removed
+
+
+def assert_no_forbidden_updaters(root_dir):
+    """断言目录树内不存在任何禁止的更新器文件或专属目录。"""
+    root = Path(root_dir)
+    found = []
+    for item in root.rglob("*"):
+        name_low = item.name.lower()
+        if item.is_dir() and name_low in FORBIDDEN_DIRS:
+            found.append(f"{item.relative_to(root)}/")
+        elif item.is_file() and name_low in FORBIDDEN_FILES:
+            found.append(str(item.relative_to(root)))
+    if found:
+        raise RuntimeError(f"检测到禁止的更新器残留: {', '.join(sorted(found))}")
+
+
 def extract_with_7z(seven_zip, archive_path, output_dir):
     Path(output_dir).mkdir(parents=True, exist_ok=True)
     cmd = [seven_zip, "x", str(archive_path), f"-o{output_dir}", "-y"]
@@ -415,15 +466,13 @@ def build(
         chrome_app_dir.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source_bin, chrome_app_dir, dirs_exist_ok=True)
 
-        # 3. 剔除冗余更新及遥测组件
+        # 3. 剔除冗余更新及遥测组件并断言无残留
         print("[CLEAN] 剔除 Google 更新与安装辅助程序...")
-        removed_count = 0
-        for item in chrome_app_dir.rglob("*"):
-            if item.is_file() and item.name.lower() in FORBIDDEN_FILES:
-                item.unlink()
-                print(f"  已移除: {item.name}")
-                removed_count += 1
-        print(f"[CLEAN] 共清除 {removed_count} 个冗余文件。")
+        removed_items = strip_forbidden_updaters(chrome_app_dir)
+        for rel in removed_items:
+            print(f"  已移除: {rel}")
+        assert_no_forbidden_updaters(chrome_app_dir)
+        print(f"[CLEAN] 共清除 {len(removed_items)} 个冗余更新器项。")
 
         # 4. 解压 Chrome++ 并集成（最浅路径确定性定位）
         print("[EXTRACT] 正在解包 Chrome++ 插件...")
@@ -526,9 +575,13 @@ def build(
 
         # 9.1 验证解压后 PE 导入表首位注入
         assert_pe_injected(test_chrome_exe, expected_min_count=len(imports_before) + 1)
-        print("[TEST 1/4] PE 首位注入校验通过。")
+        print("[TEST 1/5] PE 首位注入校验通过。")
 
-        # 9.2 验证 BOM 头与 Windows 原生 API 读取所有 override 配置项
+        # 9.2 二次断言压缩包内无任何独立更新器残留
+        assert_no_forbidden_updaters(test_extract_dir)
+        print("[TEST 2/5] 禁止更新器文件/目录残留断言通过。")
+
+        # 9.3 验证 BOM 头与 Windows 原生 API 读取所有 override 配置项
         if not test_ini.read_bytes().startswith(b"\xff\xfe"):
             raise RuntimeError("自检失败: chrome++.ini 缺少 UTF-16LE BOM 头 (FF FE)")
         for sec, kv in overrides.items():
@@ -538,9 +591,9 @@ def build(
                     raise RuntimeError(
                         f"自检失败: Windows API 读取 [{sec}] {k} 不匹配！期望={expected_v!r}, 实际={actual_v!r}"
                     )
-        print("[TEST 2/4] UTF-16LE BOM 及 Windows 原生 INI API 实测校验通过。")
+        print("[TEST 3/5] UTF-16LE BOM 及 Windows 原生 INI API 实测校验通过。")
 
-        # 9.3 实测含单引号/&/!/空格路径下的 开始.bat 快捷方式生成（以相对名在目标目录执行，与双击行为一致）
+        # 9.4 实测含单引号/&/!/空格路径下的 开始.bat 快捷方式生成（以相对名在目标目录执行，与双击行为一致）
         bat_res = subprocess.run(
             ["cmd", "/c", "开始.bat"],
             cwd=str(test_extract_dir),
@@ -557,16 +610,16 @@ def build(
                 f"自检失败: 开始.bat 在含特殊字符路径下执行异常 (code={bat_res.returncode})\n"
                 f"stdout={bat_res.stdout}\nstderr={bat_res.stderr}"
             )
-        print(f"[TEST 3/4] 开始.bat 快捷方式生成验证通过（含特殊字符路径: {test_extract_dir.name}）。")
+        print(f"[TEST 4/5] 开始.bat 快捷方式生成验证通过（含特殊字符路径: {test_extract_dir.name}）。")
 
-        # 9.4 实测 Headless 启动并验证 Chrome++ 便携数据/缓存目录生效
+        # 9.5 实测 Headless 启动并验证 Chrome++ 便携数据/缓存目录生效
         test_data_dir = test_extract_dir / "Data"
         test_cache_dir = test_extract_dir / "Cache"
         for p in (test_data_dir, test_cache_dir):
             if p.exists():
                 shutil.rmtree(p)
 
-        print("[TEST 4/4] 启动解压后的 chrome.exe 验证运行时注入与便携数据隔离...")
+        print("[TEST 5/5] 启动解压后的 chrome.exe 验证运行时注入与便携数据隔离...")
         smoke_cmd = [
             str(test_chrome_exe),
             "--headless=new",
@@ -590,7 +643,7 @@ def build(
                 raise RuntimeError(
                     f"自检失败: 启动后未在便携路径生成 Data/Cache 目录 ({test_extract_dir})，Chrome++ 可能未生效！"
                 )
-            print("[TEST 4/4] Headless 启动正常 (code=0)，已确认便携目录生成: Data/ 与 Cache/")
+            print("[TEST 5/5] Headless 启动正常 (code=0)，已确认便携目录生成: Data/ 与 Cache/")
         finally:
             time.sleep(1)
             terminate_processes_for_exe(test_chrome_exe)
