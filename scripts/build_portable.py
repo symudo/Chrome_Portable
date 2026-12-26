@@ -320,18 +320,55 @@ def get_pe_imports(file_path):
     return dlls
 
 
-def assert_pe_injected(exe_path, expected_min_count=None):
-    """严格断言 PE 导入表首位为 setdll 注入的 version.dll，避免被原生系统 VERSION.dll 误判通过。"""
+def assert_pe_injected(exe_path, expected_dll="lz32.dll", expected_min_count=None):
+    """严格断言 PE 导入表首位为 setdll 注入的插件 DLL（1.21.0+ 为 lz32.dll），避免被原生导入误判通过。"""
     imports = get_pe_imports(exe_path)
-    if not imports or imports[0].lower() != "version.dll":
+    if not imports or imports[0].lower() != expected_dll.lower():
         raise RuntimeError(
-            f"PE 导入表校验失败：首位必须为注入的 version.dll，实际导入列表: {imports}"
+            f"PE 导入表校验失败：首位必须为注入的 {expected_dll}，实际导入列表: {imports}"
         )
     if expected_min_count is not None and len(imports) < expected_min_count:
         raise RuntimeError(
             f"PE 导入表条目数量异常：期望至少 {expected_min_count} 项，实际: {imports}"
         )
     return imports
+
+
+def locate_chrome_plus_files(plus_extract, arch="x64"):
+    """定位 setdll.7z 内的插件 DLL、注入工具与配置基线。
+    优先匹配 Chrome++ 1.21.0+ 新布局（<arch>/lz32.dll + setdll.exe），同时兼容旧版布局（version-<arch>.dll + setdll-<arch>.exe）。
+    """
+    extract_root = Path(plus_extract)
+    base_ini = find_shallowest(extract_root, "chrome++.ini", want_file=True)
+
+    # 1.21.0+ 新布局：<arch>/lz32.dll + setdll.exe
+    lz32_candidates = [
+        p
+        for p in extract_root.rglob("lz32.dll")
+        if p.is_file() and p.parent.name.lower() == arch.lower()
+    ]
+    if lz32_candidates:
+        dll_src = min(lz32_candidates, key=lambda p: (len(p.parts), str(p).lower()))
+        dll_target_name = "lz32.dll"
+        setdll_exe = find_shallowest(extract_root, "setdll.exe", want_file=True) or find_shallowest(
+            extract_root, f"setdll-{arch}.exe", want_file=True
+        )
+    else:
+        # 向下兼容 <= 1.20.2 旧布局：version-<arch>.dll + setdll-<arch>.exe
+        dll_src = find_shallowest(extract_root, f"version-{arch}.dll", want_file=True)
+        dll_target_name = "version.dll"
+        setdll_exe = find_shallowest(extract_root, f"setdll-{arch}.exe", want_file=True) or find_shallowest(
+            extract_root, "setdll.exe", want_file=True
+        )
+
+    if not dll_src or not setdll_exe or not base_ini:
+        found_files = sorted(str(p.relative_to(extract_root)) for p in extract_root.rglob("*") if p.is_file())
+        raise RuntimeError(
+            f"setdll.7z 中缺少必要文件 (arch={arch})：期望 {arch}/lz32.dll + setdll.exe + chrome++.ini，"
+            f"实际文件列表: {found_files}"
+        )
+
+    return dll_src, dll_target_name, setdll_exe, base_ini
 
 
 def terminate_processes_for_exe(exe_path):
@@ -474,20 +511,15 @@ def build(
         assert_no_forbidden_updaters(chrome_app_dir)
         print(f"[CLEAN] 共清除 {len(removed_items)} 个冗余更新器项。")
 
-        # 4. 解压 Chrome++ 并集成（最浅路径确定性定位）
+        # 4. 解压 Chrome++ 并集成（适配 1.21.0+ x64/lz32.dll + setdll.exe，兼容旧版布局）
         print("[EXTRACT] 正在解包 Chrome++ 插件...")
         extract_with_7z(seven_zip, plus_archive_path, plus_extract)
 
-        version_dll = find_shallowest(plus_extract, "version-x64.dll", want_file=True)
-        setdll_exe = find_shallowest(plus_extract, "setdll-x64.exe", want_file=True)
-        base_ini = find_shallowest(plus_extract, "chrome++.ini", want_file=True)
+        plugin_dll_src, plugin_dll_name, setdll_exe, base_ini = locate_chrome_plus_files(plus_extract, arch="x64")
 
-        if not version_dll or not setdll_exe or not base_ini:
-            raise RuntimeError("setdll.7z 中缺少必要的 version-x64.dll, setdll-x64.exe 或 chrome++.ini")
-
-        target_version_dll = chrome_app_dir / "version.dll"
-        shutil.copy2(version_dll, target_version_dll)
-        print(f"[INTEGRATE] 已放置插件 DLL: {target_version_dll.name}")
+        target_plugin_dll = chrome_app_dir / plugin_dll_name
+        shutil.copy2(plugin_dll_src, target_plugin_dll)
+        print(f"[INTEGRATE] 已放置插件 DLL: {target_plugin_dll.name} (来源: {plugin_dll_src.relative_to(plus_extract)})")
 
         # 5. 配置合并 (单一事实来源：以 chrome++.override.ini 为准，安全解码并写入带 BOM 的 UTF-16LE)
         print("[CONFIG] 正在合并 Chrome++ 配置文件...")
@@ -509,17 +541,19 @@ def build(
         imports_before = get_pe_imports(chrome_exe)
         print(f"[PE INJECT] 注入前导入表 ({len(imports_before)} 项): {imports_before}")
 
-        temp_setdll = temp_dir / "setdll-x64.exe"
+        temp_setdll = temp_dir / setdll_exe.name
         shutil.copy2(setdll_exe, temp_setdll)
 
-        inject_cmd = [str(temp_setdll), "/d:version.dll", str(chrome_exe)]
+        inject_cmd = [str(temp_setdll), f"/d:{plugin_dll_name}", str(chrome_exe)]
         res = subprocess.run(inject_cmd, capture_output=True, text=True)
         if res.returncode != 0:
             print(res.stdout)
             print(res.stderr, file=sys.stderr)
             raise RuntimeError(f"setdll PE 注入失败，退出码: {res.returncode}")
 
-        imports_after = assert_pe_injected(chrome_exe, expected_min_count=len(imports_before) + 1)
+        imports_after = assert_pe_injected(
+            chrome_exe, expected_dll=plugin_dll_name, expected_min_count=len(imports_before) + 1
+        )
         print(f"[VERIFY] 注入后导入表 ({len(imports_after)} 项): {imports_after}")
 
         # 7. 放置快捷方式辅助脚本 开始.bat（强制确保 CRLF，避免 cmd.exe + chcp 65001 在 LF 下错位）
@@ -565,17 +599,19 @@ def build(
         test_extract_dir = temp_dir / "Bob's R&D! Chrome Test"
         extract_with_7z(seven_zip, archive_path, test_extract_dir)
         test_chrome_exe = test_extract_dir / "Chrome" / "chrome.exe"
-        test_version_dll = test_extract_dir / "Chrome" / "version.dll"
+        test_plugin_dll = test_extract_dir / "Chrome" / plugin_dll_name
         test_ini = test_extract_dir / "Chrome" / "chrome++.ini"
         test_bat = test_extract_dir / "开始.bat"
 
-        for required in (test_chrome_exe, test_version_dll, test_ini, test_bat):
+        for required in (test_chrome_exe, test_plugin_dll, test_ini, test_bat):
             if not required.exists():
                 raise RuntimeError(f"自检失败: 关键文件缺失 -> {required}")
 
         # 9.1 验证解压后 PE 导入表首位注入
-        assert_pe_injected(test_chrome_exe, expected_min_count=len(imports_before) + 1)
-        print("[TEST 1/5] PE 首位注入校验通过。")
+        assert_pe_injected(
+            test_chrome_exe, expected_dll=plugin_dll_name, expected_min_count=len(imports_before) + 1
+        )
+        print(f"[TEST 1/5] PE 首位注入校验通过 ({plugin_dll_name})。")
 
         # 9.2 二次断言压缩包内无任何独立更新器残留
         assert_no_forbidden_updaters(test_extract_dir)

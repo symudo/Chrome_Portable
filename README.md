@@ -41,9 +41,9 @@
 
 ```text
 Chrome_Portable/
-├── Chrome/                 <-- 浏览器主程序与插件目录（更新时只替换此文件夹）
-│   ├── chrome.exe          <-- 已注入 version.dll 的主执行文件
-│   ├── version.dll         <-- Chrome++ 增强核心 DLL
+├── Chrome/                 <-- 浏览器主程序与插件目录（更新时请完整替换此文件夹，勿残留旧版 DLL）
+│   ├── chrome.exe          <-- 已注入 lz32.dll 的主执行文件
+│   ├── lz32.dll            <-- Chrome++ 增强核心 DLL (1.21.0+)
 │   ├── chrome++.ini        <-- 便携版及插件配置文件（UTF-16LE with BOM，已开启 ignore_policies=1）
 │   └── 159.0.8154.113/    <-- Chrome 核心资源与动态库
 ├── Data/                   <-- 自动生成的便携用户数据目录（书签、扩展、配置）
@@ -66,7 +66,7 @@ python scripts/check_update.py
 python scripts/build_portable.py
 
 # 3. 原子发布到 GitHub Releases（需本地或环境变量配置 GitHub 凭据）
-python scripts/release_helper.py --chrome-version "159.0.8154.113" --plus-version "1.20.2" --archive-path "build/assets/ChromePortable_159.0.8154.113_1.20.2_x64.7z"
+python scripts/release_helper.py --chrome-version "159.0.8154.113" --plus-version "1.21.0" --archive-path "build/assets/ChromePortable_159.0.8154.113_1.21.0_x64.7z"
 ```
 
 ---

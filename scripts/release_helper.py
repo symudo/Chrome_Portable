@@ -44,6 +44,7 @@ def render_release_body(chrome_version, plus_version, archive_name, archive_size
 > **安装与使用说明**：
 > - 解压至任意目录，双击 `开始.bat` 即可在解压根目录生成本地快捷方式 `Chrome.lnk`。
 > - 用户数据默认隔离保存在 `Chrome` 同级的 `Data` 与 `Cache` 文件夹，随目录整体移动，绿色便携。
+> - 更新时请直接**完整替换 `Chrome` 文件夹**（保留 `Data` 与 `Cache`），勿保留旧版遗留的 `version.dll`。
 > - 插件已默认开启 **禁止从注册表读取企业版策略**（`ignore_policies=1`）并抑制便携版虚假升级提示（`suppress_false_upgrade_notification=1`）。
 > - 已移除 `GoogleUpdate` 等常驻后台及自动更新组件。
 
